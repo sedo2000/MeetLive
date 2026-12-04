@@ -18,7 +18,7 @@ main{flex:1;position:relative;padding:14px;display:flex;align-items:center;justi
 <header><div class="brand-group"><span class="status-dot" id="statusDot"></span><strong>MeetLive</strong><span class="timer" id="callTimer">00:00</span><span class="rec-badge" id="recBadge">● جاري التسجيل</span></div>
 <div class="room-controls"><div class="room-code-box"><span>رمز الغرفة:</span><strong id="myRoomCode">...</strong><button class="btn-sm secondary" id="copyCodeBtn">نسخ الرمز</button><button class="btn-sm" id="copyLinkBtn">نسخ الرابط</button></div><div style="display:flex;gap:4px"><input id="joinCodeInput" class="join-input" maxlength="8" placeholder="رمز صديقك"><button class="btn-sm secondary" id="joinBtn">دخول</button></div>
 <select id="filterSelect" title="فلتر الإضاءة"><option value="none">إضاءة: طبيعية</option><option value="brightness(1.15) contrast(1.05) saturate(1.1)">إشراقة ناعمة</option><option value="sepia(.25) brightness(1.08)">إضاءة دافئة</option><option value="grayscale(1) contrast(1.15)">أبيض وأسود</option></select><select id="qualitySelect" title="جودة الفيديو"><option value="hd">جودة عالية HD</option><option value="low">توفير البيانات</option></select></div></header>
-<main><div class="video-stage" id="videoStage"><div class="video-box local" id="localBox"><video id="localVideo" class="mirror" autoplay playsinline muted></video><span class="video-label">أنت</span></div><div class="video-box" id="waitingBox"><video id="remoteVideo" autoplay playsinline></video><div class="waiting-overlay" id="waitingOverlay"><span id="statusText">جاري تجهيز الكاميرا والميكروفون...</span></div><span class="video-label">بانتظار المشاركين</span></div></div></main>
+<main><div class="video-stage" id="videoStage"><div class="video-box local" id="localBox"><video id="localVideo" class="mirror" autoplay playsinline muted></video><span class="video-label">أنت</span></div><div class="video-box" id="waitingBox"><video id="remoteVideo" autoplay playsinline></video><div class="waiting-overlay" id="waitingOverlay"><div style="display:flex;flex-direction:column;align-items:center;gap:12px"><span id="statusText">جاري تجهيز الكاميرا والميكروفون...</span><button id="cameraStartBtn" class="btn-sm" style="display:none;pointer-events:auto">السماح بالكاميرا والمحاولة مجدداً</button></div></div><span class="video-label">بانتظار المشاركين</span></div></div></main>
 <aside class="chat-panel" id="chatPanel"><div class="chat-header"><span>المحادثة المباشرة</span><button id="closeChat" style="background:none;border:0;color:#9ca3af;font-size:18px">✕</button></div><div class="chat-messages" id="chatMessages"></div><form class="chat-input-box" id="chatForm"><input id="chatInput" placeholder="اكتب رسالة..." autocomplete="off"><button type="submit">إرسال</button></form></aside>
 <div class="toast" id="toast"></div>
 <div class="controls-bar">
@@ -68,7 +68,28 @@ peer.on('connection',setupConnection);
 peer.on('disconnected',()=>{setStatus('انقطع الاتصال بخادم الإشارة. محاولة إعادة الاتصال...');setConnected(false);if(peer&&!peer.destroyed)setTimeout(()=>{if(peer&&!peer.destroyed)peer.reconnect()},1800)});
 peer.on('error',err=>{if(err.type==='peer-unavailable')setStatus('الغرفة غير متاحة. تأكد أن صاحب الغرفة فتح الصفحة.');else if(err.type==='unavailable-id')setStatus('رمز الغرفة مستخدم بالفعل. أنشئ غرفة جديدة.');else setStatus('مشكلة اتصال: '+err.type)});
 }
-async function init(){try{if(!navigator.mediaDevices?.getUserMedia)throw Error('getUserMedia unavailable');localStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:{echoCancellation:true,noiseSuppression:true}});$('localVideo').srcObject=localStream;monitorAudio(localStream,$('localBox'));roomHost=!roomCode;initPeer()}catch(e){setStatus('اسمح باستخدام الكاميرا والميكروفون وافتح الموقع عبر HTTPS.');toast('تعذر تشغيل الكاميرا أو الميكروفون')}}
+let startingMedia=false,peerStarted=false;
+function mediaErrorMessage(e){const n=e&&e.name||'';if(!window.isSecureContext)return 'المتصفح يمنع الكاميرا: افتح رابط HTTPS في Chrome.';if(n==='NotAllowedError'||n==='PermissionDeniedError')return 'تم رفض إذن الكاميرا. اضغط رمز القفل بجانب الرابط ثم اسمح بالكاميرا.';if(n==='NotFoundError'||n==='DevicesNotFoundError')return 'لم يتم العثور على كاميرا متصلة بهذا الجهاز.';if(n==='NotReadableError'||n==='TrackStartError')return 'الكاميرا مستخدمة من تطبيق آخر. أغلق التطبيقات التي تستخدمها ثم أعد المحاولة.';if(n==='OverconstrainedError')return 'الكاميرا لا تدعم الإعدادات المطلوبة. سنحاول إعداداً أبسط.';return 'تعذر تشغيل الكاميرا ('+(n||'خطأ غير معروف')+'). تحقق من أذونات المتصفح.'}
+async function init(){if(startingMedia||localStream)return;startingMedia=true;$('cameraStartBtn').style.display='none';setStatus('جارٍ طلب إذن الكاميرا...');
+try{
+if(!navigator.mediaDevices?.getUserMedia)throw new Error('getUserMedia unavailable');
+let videoStream;
+try{videoStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'user'},width:{ideal:1280},height:{ideal:720}},audio:false})}
+catch(firstError){videoStream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}
+let audioTracks=[];
+try{const audioStream=await navigator.mediaDevices.getUserMedia({video:false,audio:{echoCancellation:true,noiseSuppression:true}});audioTracks=audioStream.getAudioTracks()}
+catch(audioError){setStatus('الكاميرا تعمل. لم يتم منح إذن الميكروفون؛ يمكنك تفعيله من إعدادات الموقع.')}
+localStream=new MediaStream([...videoStream.getVideoTracks(),...audioTracks]);
+$('localVideo').srcObject=localStream;
+$('localVideo').muted=true;
+try{await $('localVideo').play()}catch(playError){}
+monitorAudio(localStream,$('localBox'));
+$('waitingOverlay').style.display='none';
+roomHost=!roomCode;
+if(!peerStarted){peerStarted=true;initPeer()}
+}catch(e){setStatus(mediaErrorMessage(e));$('cameraStartBtn').style.display='inline-flex';toast('تعذر تشغيل الكاميرا')}
+finally{startingMedia=false}}
+$('cameraStartBtn').onclick=init;
 function appendMessage(text,sender){const div=document.createElement('div');div.className='msg '+sender;const re=/(https?:\/\/[^\s]+)/g;String(text).split(re).forEach(part=>{if(part.startsWith('http://')||part.startsWith('https://')){const a=document.createElement('a');a.href=part;a.target='_blank';a.rel='noopener noreferrer';a.textContent=part;div.appendChild(a)}else div.appendChild(document.createTextNode(part))});$('chatMessages').appendChild(div);$('chatMessages').scrollTop=$('chatMessages').scrollHeight}
 $('chatForm').addEventListener('submit',e=>{e.preventDefault();const text=$('chatInput').value.trim();if(!text)return;appendMessage(text,'me');sendToRoom({type:'chat',text});$('chatInput').value=''});
 $('chatToggleBtn').onclick=()=>$('chatPanel').classList.toggle('open');$('closeChat').onclick=()=>$('chatPanel').classList.remove('open');
